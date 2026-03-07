@@ -11,6 +11,16 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart';
 
+@visibleForTesting
+dynamic choosePreferredDesktopSource(List<dynamic> sources) {
+  if (sources.isEmpty) return null;
+  for (final s in sources) {
+    final t = (s as dynamic).type;
+    if ('$t'.toLowerCase().contains('screen')) return s;
+  }
+  return sources.first;
+}
+
 // ── Call mode ──────────────────────────────────────────────────────────────
 enum CallMode { audioOnly, video, screenShare }
 
@@ -218,7 +228,8 @@ class CallService extends ChangeNotifier {
 
   Future<void> _stopLocalMedia() async {
     if (_localStream != null) {
-      for (final track in _localStream!.getTracks()) {
+      final tracks = _localStream!.getTracks().toList(growable: false);
+      for (final track in tracks) {
         await track.stop();
       }
       await _localStream!.dispose();
@@ -556,7 +567,9 @@ class CallService extends ChangeNotifier {
 
   Future<void> _replaceVideoTrack(MediaStreamTrack newTrack) async {
     // Replace in local stream
-    final oldTracks = _localStream?.getVideoTracks() ?? [];
+    final oldTracks =
+        (_localStream?.getVideoTracks() ?? const <MediaStreamTrack>[])
+            .toList(growable: false);
     for (final old in oldTracks) {
       await _localStream?.removeTrack(old);
       await old.stop();
@@ -722,14 +735,15 @@ class CallService extends ChangeNotifier {
         final sources = await desktopCapturer.getSources(
           types: [SourceType.Screen, SourceType.Window],
         );
-        if (sources.isNotEmpty) {
-          final preferred = sources.firstWhere(
-            (s) => s.type == SourceType.Screen,
-            orElse: () => sources.first,
-          );
+        final preferred = choosePreferredDesktopSource(sources);
+        if (preferred != null) {
+          final preferredId = (preferred as dynamic).id?.toString();
+          if (preferredId == null || preferredId.isEmpty) {
+            throw Exception('Desktop source id is empty');
+          }
           final stream = await navigator.mediaDevices.getDisplayMedia({
             'video': {
-              'deviceId': {'exact': preferred.id},
+              'deviceId': {'exact': preferredId},
               'mandatory': {'frameRate': 12.0}
             },
             'audio': false,

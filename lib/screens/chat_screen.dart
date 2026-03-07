@@ -35,6 +35,7 @@ class ChatScreen extends StatefulWidget {
 class _ChatScreenState extends State<ChatScreen> {
   Peer? _selectedPeer;
   ChatGroup? _selectedGroup;
+  String? _selectedAiPeerUid;
   Timer? _pollTimer;
   bool _isOpeningCallScreen = false;
 
@@ -63,6 +64,10 @@ class _ChatScreenState extends State<ChatScreen> {
   void _handleSend(String text) {
     if (text.isEmpty) return;
     final svc = context.read<P2PService>();
+    if (_selectedAiPeerUid != null) {
+      svc.sendAiMessage(_selectedAiPeerUid!, text);
+      return;
+    }
     if (_selectedGroup != null) {
       svc.sendGroupMessageToGroup(_selectedGroup!.id, text);
       return;
@@ -146,8 +151,19 @@ class _ChatScreenState extends State<ChatScreen> {
       final p = svc.peers[target.id];
       if (p != null) {
         setState(() {
+          _selectedAiPeerUid = null;
           _selectedGroup = null;
           _selectedPeer = p;
+        });
+      }
+      return;
+    }
+    if (target.kind == 'ai') {
+      if (svc.peers.containsKey(target.id)) {
+        setState(() {
+          _selectedPeer = null;
+          _selectedGroup = null;
+          _selectedAiPeerUid = target.id;
         });
       }
       return;
@@ -156,6 +172,7 @@ class _ChatScreenState extends State<ChatScreen> {
       final g = svc.groups[target.id];
       if (g != null) {
         setState(() {
+          _selectedAiPeerUid = null;
           _selectedPeer = null;
           _selectedGroup = g;
         });
@@ -196,14 +213,27 @@ class _ChatScreenState extends State<ChatScreen> {
                       colors: colors,
                       selectedPeer: _selectedPeer,
                       selectedGroup: activeGroup,
-                      onPeerSelected: (p) => setState(() => _selectedPeer = p),
-                      onGroupSelected: (g) => setState(() => _selectedGroup = g),
+                      selectedAiPeerUid: _selectedAiPeerUid,
+                      onPeerSelected: (p) => setState(() {
+                        _selectedAiPeerUid = null;
+                        _selectedPeer = p;
+                      }),
+                      onGroupSelected: (g) => setState(() {
+                        _selectedAiPeerUid = null;
+                        _selectedGroup = g;
+                      }),
+                      onAiSelected: (uid) => setState(() {
+                        _selectedPeer = null;
+                        _selectedGroup = null;
+                        _selectedAiPeerUid = uid;
+                      }),
                     ),
                     Expanded(
                       child: ChatArea(
                           colors: colors,
                           selectedPeer: _selectedPeer,
-                          selectedGroup: activeGroup),
+                          selectedGroup: activeGroup,
+                          selectedAiPeerUid: _selectedAiPeerUid),
                     ),
                   ],
                 ),
@@ -212,6 +242,7 @@ class _ChatScreenState extends State<ChatScreen> {
                 colors: colors,
                 selectedPeer: _selectedPeer,
                 selectedGroup: activeGroup,
+                isAiChat: _selectedAiPeerUid != null,
                 onSend: _handleSend,
                 onBroadcast: _handleBroadcast,
                 onSendFilePath: _handleSendFilePath,

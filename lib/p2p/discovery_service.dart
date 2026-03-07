@@ -18,7 +18,7 @@ import 'package:bonsoir/bonsoir.dart';
 const _kServiceType = '_p2pchat._tcp';
 
 typedef PeerFoundCallback = void Function(
-    String uid, List<String> ips, String name, String xpub);
+    String uid, List<String> ips, String name, String xpub, bool aiHost);
 typedef PeerLostCallback = void Function(String uid);
 
 class DiscoveryService {
@@ -39,6 +39,7 @@ class DiscoveryService {
     required String myXPubHex,
     required int    port,
     String?         myIp,       // ← injected by RealP2PService
+    bool aiHost = false,
   }) async {
     try {
       // If caller didn't supply an IP, discover one ourselves.
@@ -52,6 +53,7 @@ class DiscoveryService {
           'uid':  myId,
           'name': myName,
           'xpub': myXPubHex,
+          'ai': aiHost ? '1' : '0',
           if (ip != null) 'ip': ip,   // ← THE FIX
         },
       );
@@ -103,6 +105,7 @@ class DiscoveryService {
     final uid  = attrs['uid']?.toString();
     final name = attrs['name']?.toString();
     final xpub = attrs['xpub']?.toString();
+    final aiHost = attrs['ai']?.toString() == '1';
     if (uid == null || uid.isEmpty || xpub == null || xpub.isEmpty) return;
 
     // ── 1. Read IP embedded in TXT record (our primary method) ──────────────
@@ -135,7 +138,7 @@ class DiscoveryService {
     }
 
     // Dedup — don't fire twice with same data
-    final fp = '${ips.join(",")}|$name|$xpub';
+    final fp = '${ips.join(",")}|$name|$xpub|$aiHost';
     if (_fingerprint[svc.name] == fp) return;
     _nameToUid[svc.name] = uid;
     _fingerprint[svc.name] = fp;
@@ -147,7 +150,7 @@ class DiscoveryService {
     }
 
     // Always notify — real_p2p_service handles empty-IP via kPeerChallenge sourceIp
-    onPeerFound?.call(uid, ips, name ?? 'Unknown', xpub);
+    onPeerFound?.call(uid, ips, name ?? 'Unknown', xpub, aiHost);
   }
 
   // ── Helpers ───────────────────────────────────────────────────────────────

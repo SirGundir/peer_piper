@@ -16,20 +16,35 @@ import '../screens/device_picker_dialog.dart';
 import '../theme/app_colors.dart';
 import 'group_manage_dialog.dart';
 
+class _AiTarget {
+  final String uid;
+  final String title;
+  final String subtitle;
+  const _AiTarget({
+    required this.uid,
+    required this.title,
+    required this.subtitle,
+  });
+}
+
 class PeersPanel extends StatelessWidget {
   final AppColors colors;
   final Peer? selectedPeer;
   final ChatGroup? selectedGroup;
+  final String? selectedAiPeerUid;
   final ValueChanged<Peer?> onPeerSelected;
   final ValueChanged<ChatGroup?> onGroupSelected;
+  final ValueChanged<String> onAiSelected;
 
   const PeersPanel({
     super.key,
     required this.colors,
     required this.selectedPeer,
     required this.selectedGroup,
+    required this.selectedAiPeerUid,
     required this.onPeerSelected,
     required this.onGroupSelected,
+    required this.onAiSelected,
   });
 
   @override
@@ -47,6 +62,32 @@ class PeersPanel extends StatelessWidget {
     );
     final groups = svc.groups.values.toList()
       ..sort((a, b) => a.name.compareTo(b.name));
+    final aiTargets = <_AiTarget>[];
+    final localUid = svc.myUid;
+    if (svc.hasLocalAiHost && localUid != null && localUid.isNotEmpty) {
+      aiTargets.add(
+        _AiTarget(
+          uid: localUid,
+          title: 'Local AI',
+          subtitle: 'this device',
+        ),
+      );
+    }
+    final remoteAi = svc.aiPeerIds
+        .where((uid) => uid != localUid)
+        .map((uid) => svc.peers[uid])
+        .whereType<Peer>()
+        .toList()
+      ..sort((a, b) => a.name.compareTo(b.name));
+    aiTargets.addAll(
+      remoteAi.map(
+        (p) => _AiTarget(
+          uid: p.uid,
+          title: '${p.name} AI',
+          subtitle: p.isOnline ? 'online' : 'offline',
+        ),
+      ),
+    );
 
     return Container(
       width: 230,
@@ -137,6 +178,68 @@ class PeersPanel extends StatelessWidget {
                               ? () => _startCall(ctx, [peerList[i]])
                               : null,
                         ),
+                  ),
+          ),
+
+          Container(
+            padding: const EdgeInsets.fromLTRB(10, 6, 10, 4),
+            decoration: BoxDecoration(
+                border: Border(top: BorderSide(color: colors.borderSoft))),
+            child: Row(
+              children: [
+                Text(
+                  'AI',
+                  style: TextStyle(
+                    color: colors.accent,
+                    fontFamily: 'monospace',
+                    fontWeight: FontWeight.bold,
+                    fontSize: 11,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          SizedBox(
+            height: 84,
+            child: aiTargets.isEmpty
+                ? Center(
+                    child: Text(
+                      'No AI hosts',
+                      style: TextStyle(
+                        color: colors.textSecondary,
+                        fontFamily: 'monospace',
+                        fontSize: 10,
+                      ),
+                    ),
+                  )
+                : ListView.builder(
+                    itemCount: aiTargets.length,
+                    itemBuilder: (_, i) {
+                      final t = aiTargets[i];
+                      final selected = selectedAiPeerUid == t.uid;
+                      return ListTile(
+                        dense: true,
+                        selected: selected,
+                        onTap: () {
+                          onPeerSelected(null);
+                          onGroupSelected(null);
+                          onAiSelected(t.uid);
+                        },
+                        title: Text(
+                          t.title,
+                          style: const TextStyle(
+                              fontFamily: 'monospace', fontSize: 12),
+                        ),
+                        subtitle: Text(
+                          t.subtitle,
+                          style: TextStyle(
+                            fontFamily: 'monospace',
+                            color: colors.textSecondary,
+                            fontSize: 10,
+                          ),
+                        ),
+                      );
+                    },
                   ),
           ),
 

@@ -19,6 +19,7 @@ class MessageInputBar extends StatefulWidget {
   final AppColors colors;
   final Peer? selectedPeer;
   final ChatGroup? selectedGroup;
+  final bool isAiChat;
   final void Function(String text) onSend;
   final void Function(String text) onBroadcast;
   final Future<void> Function(String path) onSendFilePath;
@@ -28,6 +29,7 @@ class MessageInputBar extends StatefulWidget {
     required this.colors,
     required this.selectedPeer,
     required this.selectedGroup,
+    required this.isAiChat,
     required this.onSend,
     required this.onBroadcast,
     required this.onSendFilePath,
@@ -67,6 +69,10 @@ class _MessageInputBarState extends State<MessageInputBar> {
 
   Future<void> _pickFile() async {
     if (widget.selectedPeer == null) {
+      if (widget.isAiChat) {
+        _showSnack('File send is disabled for AI chat');
+        return;
+      }
       _showSnack('Select a peer first');
       return;
     }
@@ -120,8 +126,10 @@ class _MessageInputBarState extends State<MessageInputBar> {
     final c = widget.colors;
     final peer = widget.selectedPeer;
     final group = widget.selectedGroup;
-    final canSend = group != null || (peer != null && peer.isOnline);
-    final hint = group != null
+    final canSend = widget.isAiChat || group != null || (peer != null && peer.isOnline);
+    final hint = widget.isAiChat
+        ? 'Ask AI...'
+        : group != null
         ? 'Message group "${group.name}"...'
         : peer == null
             ? 'Select a peer/group to chat'
@@ -153,7 +161,7 @@ class _MessageInputBarState extends State<MessageInputBar> {
                 : _IconBtn(
                     icon: Icons.attach_file,
                     colors: c,
-                    enabled: canSend && group == null,
+                    enabled: canSend && group == null && !widget.isAiChat,
                     onTap: _pickFile,
                   ),
           ),
@@ -220,7 +228,7 @@ class _MessageInputBarState extends State<MessageInputBar> {
             child: _IconBtn(
               icon: Icons.campaign,
               colors: c,
-              enabled: canSend && group == null,
+              enabled: canSend && group == null && !widget.isAiChat,
               onTap: _broadcast,
             ),
           ),

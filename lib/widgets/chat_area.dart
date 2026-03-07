@@ -1,10 +1,4 @@
-// lib/widgets/chat_area.dart
-//
-// Main message area. Shows:
-//  • System messages (isSystem = true) — always visible
-//  • Messages from/to the selected peer
-//  • Broadcasts
-// Auto-scrolls to bottom on new messages.
+﻿// lib/widgets/chat_area.dart
 
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
@@ -20,12 +14,14 @@ class ChatArea extends StatefulWidget {
   final AppColors colors;
   final Peer? selectedPeer;
   final ChatGroup? selectedGroup;
+  final String? selectedAiPeerUid;
 
   const ChatArea({
     super.key,
     required this.colors,
     required this.selectedPeer,
     required this.selectedGroup,
+    required this.selectedAiPeerUid,
   });
 
   @override
@@ -42,7 +38,6 @@ class _ChatAreaState extends State<ChatArea> {
     super.dispose();
   }
 
-  // Auto-scroll when new messages arrive
   void _maybeScroll(int count) {
     if (count != _lastCount) {
       _lastCount = count;
@@ -58,25 +53,23 @@ class _ChatAreaState extends State<ChatArea> {
     }
   }
 
-  // Filter messages relevant to the current view.
-  // Uses peerId for accurate per-peer filtering — not sender name (which is
-  // ambiguous if two peers share a name, and was the cause of "messages going
-  // to general chat" on the receiving side).
   List<ChatMessage> _filter(
-      List<ChatMessage> all, Peer? peer, ChatGroup? group) {
-    if (peer == null && group == null) {
-      // No peer selected — show nothing in chat area
+    List<ChatMessage> all,
+    Peer? peer,
+    ChatGroup? group,
+    String? aiPeerUid,
+  ) {
+    if (peer == null && group == null && aiPeerUid == null) {
       return const <ChatMessage>[];
     }
     final groupKey = group == null ? '' : 'group:${group.id}';
+    final aiKey = aiPeerUid == null ? '' : 'ai:$aiPeerUid';
     return all.where((m) {
       if (m.isSystem) return false;
       if (m.isBroadcast) return true;
+      if (aiPeerUid != null) return m.peerId == aiKey;
       if (group != null) return m.peerId == groupKey;
-      // Messages with an explicit peerId that matches
       if (peer != null && m.peerId == peer.uid) return true;
-      // Outgoing messages without peerId — shown in every peer's chat
-      // (they were added by chat_screen._handleSend before we could tag them)
       if (m.isOwn && m.peerId.isEmpty) return true;
       return false;
     }).toList();
@@ -85,20 +78,31 @@ class _ChatAreaState extends State<ChatArea> {
   @override
   Widget build(BuildContext context) {
     final svc = context.watch<P2PService>();
-    final messages = _filter(svc.messages, widget.selectedPeer, widget.selectedGroup);
+    final messages = _filter(
+      svc.messages,
+      widget.selectedPeer,
+      widget.selectedGroup,
+      widget.selectedAiPeerUid,
+    );
     final c = widget.colors;
-
     _maybeScroll(messages.length);
 
-    if (widget.selectedPeer == null && widget.selectedGroup == null) {
+    if (widget.selectedPeer == null &&
+        widget.selectedGroup == null &&
+        widget.selectedAiPeerUid == null) {
       return _EmptyState(colors: c);
     }
+
+    final aiPeer = widget.selectedAiPeerUid == null
+        ? null
+        : svc.peers[widget.selectedAiPeerUid!];
+    final isLocalAi = widget.selectedAiPeerUid != null &&
+        widget.selectedAiPeerUid == svc.myUid;
 
     return Container(
       color: c.bgMain,
       child: Column(
         children: [
-          // ── Peer header strip ──────────────────────────────────────────
           Container(
             height: 44,
             padding: const EdgeInsets.symmetric(horizontal: 16),
@@ -115,14 +119,21 @@ class _ChatAreaState extends State<ChatArea> {
                     shape: BoxShape.circle,
                     color: widget.selectedGroup != null
                         ? c.accent
-                        : widget.selectedPeer!.isOnline
-                        ? c.accent2
-                        : c.textSecondary.withOpacity(0.4),
+                        : widget.selectedAiPeerUid != null
+                            ? c.accent2
+                            : widget.selectedPeer!.isOnline
+                                ? c.accent2
+                                : c.textSecondary.withOpacity(0.4),
                   ),
                 ),
                 const SizedBox(width: 8),
                 Text(
-                  widget.selectedGroup?.name ?? widget.selectedPeer!.name,
+                  widget.selectedGroup?.name ??
+                      (widget.selectedAiPeerUid != null
+                          ? (isLocalAi
+                              ? 'Local AI'
+                              : 'AI ${aiPeer?.name ?? widget.selectedAiPeerUid}')
+                          : widget.selectedPeer!.name),
                   style: TextStyle(
                     color: c.textPrimary,
                     fontFamily: 'monospace',
@@ -134,9 +145,15 @@ class _ChatAreaState extends State<ChatArea> {
                 Text(
                   widget.selectedGroup != null
                       ? '${widget.selectedGroup!.memberUids.length} members'
-                      : (widget.selectedPeer!.isOnline
-                          ? (widget.selectedPeer!.ip ?? 'online')
-                          : 'offline'),
+                      : widget.selectedAiPeerUid != null
+                          ? (isLocalAi
+                              ? 'this device'
+                              : (aiPeer?.isOnline == true
+                              ? 'AI online'
+                              : 'AI offline'))
+                          : (widget.selectedPeer!.isOnline
+                              ? (widget.selectedPeer!.ip ?? 'online')
+                              : 'offline'),
                   style: TextStyle(
                     color: c.textSecondary,
                     fontFamily: 'monospace',
@@ -146,8 +163,6 @@ class _ChatAreaState extends State<ChatArea> {
               ],
             ),
           ),
-
-          // ── Message list ───────────────────────────────────────────────
           Expanded(
             child: messages.isEmpty
                 ? Center(
@@ -162,8 +177,8 @@ class _ChatAreaState extends State<ChatArea> {
                   )
                 : ListView.builder(
                     controller: _scrollCtrl,
-                    padding: const EdgeInsets.symmetric(
-                        horizontal: 16, vertical: 12),
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
                     itemCount: messages.length,
                     itemBuilder: (_, i) =>
                         _MessageBubble(msg: messages[i], colors: c),
@@ -175,7 +190,6 @@ class _ChatAreaState extends State<ChatArea> {
   }
 }
 
-// ── Empty state ───────────────────────────────────────────────────────────────
 class _EmptyState extends StatelessWidget {
   final AppColors colors;
   const _EmptyState({required this.colors});
@@ -206,7 +220,6 @@ class _EmptyState extends StatelessWidget {
   }
 }
 
-// ── Single message bubble ─────────────────────────────────────────────────────
 class _MessageBubble extends StatelessWidget {
   final ChatMessage msg;
   final AppColors colors;
@@ -217,7 +230,6 @@ class _MessageBubble extends StatelessWidget {
   Widget build(BuildContext context) {
     final c = colors;
 
-    // System / log message
     if (msg.isSystem) {
       return Padding(
         padding: const EdgeInsets.symmetric(vertical: 2),
@@ -243,7 +255,6 @@ class _MessageBubble extends StatelessWidget {
         crossAxisAlignment:
             isOwn ? CrossAxisAlignment.end : CrossAxisAlignment.start,
         children: [
-          // Sender name + time
           Padding(
             padding: const EdgeInsets.only(bottom: 3, left: 4, right: 4),
             child: Row(
@@ -264,8 +275,8 @@ class _MessageBubble extends StatelessWidget {
                 if (isBroadcast)
                   Padding(
                     padding: const EdgeInsets.only(right: 6),
-                    child: Icon(Icons.campaign,
-                        size: 12, color: c.textSecondary),
+                    child:
+                        Icon(Icons.campaign, size: 12, color: c.textSecondary),
                   ),
                 Text(
                   msg.formattedTime,
@@ -278,13 +289,11 @@ class _MessageBubble extends StatelessWidget {
               ],
             ),
           ),
-          // Bubble
           Container(
             constraints: BoxConstraints(
               maxWidth: MediaQuery.of(context).size.width * 0.60,
             ),
-            padding:
-                const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
             decoration: BoxDecoration(
               color: isOwn
                   ? c.accent.withOpacity(0.18)
@@ -298,9 +307,7 @@ class _MessageBubble extends StatelessWidget {
                 bottomRight: Radius.circular(isOwn ? 2 : 12),
               ),
               border: Border.all(
-                color: isOwn
-                    ? c.accent.withOpacity(0.25)
-                    : c.borderSoft,
+                color: isOwn ? c.accent.withOpacity(0.25) : c.borderSoft,
               ),
             ),
             child: Column(
@@ -333,8 +340,7 @@ class _MessageBubble extends StatelessWidget {
                         child: Row(
                           mainAxisSize: MainAxisSize.min,
                           children: [
-                            Icon(Icons.folder_open,
-                                size: 14, color: c.accent2),
+                            Icon(Icons.folder_open, size: 14, color: c.accent2),
                             const SizedBox(width: 6),
                             Text(
                               'Open file',

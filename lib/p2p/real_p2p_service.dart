@@ -87,6 +87,7 @@ class RealP2PService extends P2PService {
 
   final Map<String, Peer> _onlinePeers = {};
   final Map<String, Peer> _knownPeers = {};
+  final Set<String> _aiPeerIds = <String>{};
   final Map<String, ChatGroup> _groups = {};
   final List<ChatMessage> _messages = [];
   final List<P2PLogEntry> _logs = [];
@@ -96,6 +97,7 @@ class RealP2PService extends P2PService {
   String _myIp = '--';
   bool _isOnline = false;
   bool _isInitialized = false;
+  bool _isLocalAiHost = false;
 
   final _discovery = DiscoveryService();
   final _tcpServer = TcpServer();
@@ -121,7 +123,9 @@ class RealP2PService extends P2PService {
 
   // ── Getters ───────────────────────────────────────────────────────────────
   @override String get myName => _myName;
+  @override String? get myUid => _id?.myId;
   @override String get myIp => _myIp;
+  @override bool get hasLocalAiHost => _isLocalAiHost;
   @override bool get isOnline => _isOnline;
   @override bool get isInitialized => _isInitialized;
 
@@ -190,6 +194,7 @@ class RealP2PService extends P2PService {
       myXKeyPair: _id!.xKeyPair,
     );
     await _loadRecentMessages();
+    _isLocalAiHost = await _detectLocalAiHost();
 
     // Wire CallService callbacks
     if (_callSvc != null) {
@@ -239,7 +244,8 @@ class RealP2PService extends P2PService {
     await _discovery.advertise(
         myName: _myName, myId: _id!.myId,
         myXPubHex: _id!.myXPubHex, port: kChatPort,
-        myIp: _myIp == '--' ? null : _myIp);
+        myIp: _myIp == '--' ? null : _myIp,
+        aiHost: _isLocalAiHost);
     await _discovery.startBrowsing();
 
     _ackTimer = Timer.periodic(const Duration(seconds: 5), (_) => _ackRetryTick());
@@ -310,6 +316,9 @@ class RealP2PService extends P2PService {
     return DateTime(now.year, now.month, now.day, h, m, s);
   }
 
+  @override
+  Set<String> get aiPeerIds => Set.unmodifiable(_aiPeerIds);
+
   Future<void> _loadKnownPeers(SharedPreferences prefs) async {
     final json = prefs.getString(_kKnownPeersKey);
     if (json == null) return;
@@ -350,8 +359,14 @@ class RealP2PService extends P2PService {
   }
 
   // ── Discovery ─────────────────────────────────────────────────────────────
-  void _onPeerFound(String uid, List<String> ips, String name, String xpub) {
+  void _onPeerFound(
+      String uid, List<String> ips, String name, String xpub, bool aiHost) {
     if (uid == _id?.myId) return;
+    if (aiHost) {
+      _aiPeerIds.add(uid);
+    } else {
+      _aiPeerIds.remove(uid);
+    }
     if (_onlinePeers.containsKey(uid)) return;
 
     if (_pendingPeers.containsKey(uid)) {
@@ -468,6 +483,73 @@ class RealP2PService extends P2PService {
       await _gossip.storeAndForward(
           targetId: targetUid, innerHeader: header,
           myId: _id!.myId, peers: _peersRaw);
+    }
+  }
+
+  @override
+  Future<void> sendAiMessage(String targetUid, String text) async {
+    if (_pkt == null || _id == null) return;
+    if (targetUid == _id!.myId) {
+      final answer = await _queryLocalAi(text);
+      await DbService.saveMessage(
+        peerId: _aiPeerKey(targetUid),
+        senderName: 'Me',
+        senderId: _id!.myId,
+        body: text,
+      );
+      _messages.add(ChatMessage(
+        sender: 'YOU',
+        text: text,
+        timestamp: DateTime.now(),
+        isOwn: true,
+        peerId: _aiPeerKey(targetUid),
+      ));
+      _addIncoming(
+        sender: 'Local AI',
+        text: answer,
+        peerId: _aiPeerKey(targetUid),
+      );
+      await DbService.saveMessage(
+        peerId: _aiPeerKey(targetUid),
+        senderName: 'Local AI',
+        senderId: _id!.myId,
+        body: answer,
+      );
+      return;
+    }
+    final peer = _onlinePeers[targetUid] ?? _knownPeers[targetUid];
+    if (peer == null) {
+      _addSystem('[AI] Unknown peer: ${_short(targetUid)}');
+      return;
+    }
+    if (!_onlinePeers.containsKey(targetUid)) {
+      _addSystem('[AI] Peer is offline: ${peer.name}', peerId: targetUid);
+      return;
+    }
+    final requestId = const Uuid().v4().replaceAll('-', '');
+    try {
+      final header = await _pkt!.e2eeLlm(peer.xpub, {
+        'op': 'request',
+        'request_id': requestId,
+        'text': text,
+      });
+      await TcpClient.sendPacket(peer.ips, header);
+      await DbService.saveMessage(
+        peerId: _aiPeerKey(targetUid),
+        senderName: 'Me',
+        senderId: _id!.myId,
+        body: text,
+      );
+      _messages.add(ChatMessage(
+        sender: 'YOU',
+        text: text,
+        timestamp: DateTime.now(),
+        isOwn: true,
+        peerId: _aiPeerKey(targetUid),
+      ));
+      notifyListeners();
+    } catch (e) {
+      _addSystem('[AI] Send error: $e', peerId: targetUid);
     }
   }
 
@@ -794,6 +876,7 @@ class RealP2PService extends P2PService {
             await TcpClient.sendPacket(replyIps, await _pkt!.pong(pingId));
           } catch (_) {}
         }
+        break;
 
       case kPong:
         final pingId = header['ping_id'] as String? ?? '';
@@ -805,12 +888,14 @@ class RealP2PService extends P2PService {
           _addSystem('[RTT] $senderName: ${rtt.toStringAsFixed(1)} ms',
               peerId: senderId);
         }
+        break;
 
       case kAck:
         final msgId = header['msg_id'] as String? ?? '';
         if (_pendingAcks.remove(msgId) != null) {
           await DbService.markDelivered(msgId);
         }
+        break;
 
       case kPeerChallenge:
         final challengeId = header['challenge_id'] as String? ?? '';
@@ -852,6 +937,7 @@ class RealP2PService extends P2PService {
               xpub: senderXpub, challengeId: myChallId);
           _sendChallenge(senderId, myChallId, replyIps);
         }
+        break;
 
       case kPeerChallengeResp:
         final challengeId = header['challenge_id'] as String? ?? '';
@@ -866,6 +952,7 @@ class RealP2PService extends P2PService {
               ips: ips,
               xpub: pending.xpub.isNotEmpty ? pending.xpub : senderXpub);
         }
+        break;
 
       case kE2eeText:
         if (senderXpub.isEmpty || _id == null) break;
@@ -895,21 +982,70 @@ class RealP2PService extends P2PService {
         } catch (e) {
           _addSystem('[!] Decrypt error: $e');
         }
+        break;
+
+      case kE2eeLlm:
+        if (senderXpub.isEmpty || _id == null) break;
+        try {
+          final key = await CryptoUtils.derivePairwiseKey(
+              _id!.xKeyPair, senderXpub, utf8.encode('llm-text-v1'));
+          final nonce = CryptoUtils.b64d(header['nonce'] as String);
+          final ct = CryptoUtils.b64d(header['ciphertext'] as String);
+          final plain =
+              await CryptoUtils.aesDecrypt(key, nonce, ct, utf8.encode('llm'));
+          final data = jsonDecode(utf8.decode(plain)) as Map<String, dynamic>;
+          final op = data['op'] as String? ?? '';
+          if (op == 'request') {
+            final text = data['text'] as String? ?? '';
+            final requestId = data['request_id'] as String? ?? '';
+            final answer = await _queryLocalAi(text);
+            final response = await _pkt!.e2eeLlm(senderXpub, {
+              'op': 'response',
+              'request_id': requestId,
+              'text': answer,
+            });
+            final replyIps = _onlinePeers[senderId]?.ips ??
+                (sourceIp.isNotEmpty ? [sourceIp] : <String>[]);
+            if (replyIps.isNotEmpty) {
+              await TcpClient.sendPacket(replyIps, response);
+            }
+          } else if (op == 'response') {
+            final text = data['text'] as String? ?? '';
+            _addIncoming(
+              sender: '$senderName AI',
+              text: text,
+              peerId: _aiPeerKey(senderId),
+            );
+            await DbService.saveMessage(
+              peerId: _aiPeerKey(senderId),
+              senderName: '$senderName AI',
+              senderId: senderId,
+              body: text,
+            );
+          }
+        } catch (e) {
+          _addSystem('[AI] Decrypt/process error: $e', peerId: senderId);
+        }
+        break;
 
       case kFileStart:
         await _fileSvc.handleFileStart(header, senderId, senderName);
+        break;
 
       case kFileChunk:
         if (_id == null) break;
         await _fileSvc.handleFileChunk(header, payload, _id!.xKeyPair);
+        break;
 
       case kFileComplete:
         if (_id == null || _masterKey == null || _pkt == null) break;
         await _fileSvc.handleFileComplete(
             header, senderId, senderName, _id!.xKeyPair, _masterKey!, _pkt!);
+        break;
 
       case kFileResumeRequest:
         if (_pkt != null) await _fileSvc.resumeInterruptedTransfers(senderId, _pkt!);
+        break;
 
       // ── Call signal — decrypt, then delegate to CallService ───────────────
       case kCallSignal:
@@ -932,6 +1068,7 @@ class RealP2PService extends P2PService {
         } catch (e) {
           _addLog('[CALL] Signal error: $e', peerId: senderId);
         }
+        break;
     }
   }
 
@@ -1057,6 +1194,56 @@ class RealP2PService extends P2PService {
   String _groupPeerId(String groupId) => 'group:$groupId';
   String _groupIdFromPeerId(String peerId) =>
       peerId.startsWith('group:') ? peerId.substring(6) : peerId;
+  String _aiPeerKey(String peerId) => 'ai:$peerId';
+
+  Future<bool> _detectLocalAiHost() async {
+    try {
+      final http = HttpClient()..connectionTimeout = const Duration(milliseconds: 700);
+      final req = await http
+          .getUrl(Uri.parse('http://127.0.0.1:3000/health'))
+          .timeout(const Duration(milliseconds: 900));
+      final res = await req.close().timeout(const Duration(milliseconds: 900));
+      final ok = res.statusCode >= 200 && res.statusCode < 300;
+      http.close(force: true);
+      if (ok) {
+        _addSystem('[AI] Local AI endpoint detected on 127.0.0.1:3000');
+      }
+      return ok;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  Future<String> _queryLocalAi(String prompt) async {
+    if (!_isLocalAiHost) {
+      return 'AI host is unavailable on this node.';
+    }
+    try {
+      final http = HttpClient()..connectionTimeout = const Duration(seconds: 3);
+      final req = await http.postUrl(Uri.parse('http://127.0.0.1:3000/api/mdns/llm'));
+      req.headers.contentType = ContentType.json;
+      req.write(jsonEncode({'message': prompt}));
+      final res = await req.close().timeout(const Duration(seconds: 90));
+      final body = await utf8.decoder.bind(res).join();
+      http.close(force: true);
+      if (res.statusCode < 200 || res.statusCode >= 300) {
+        return 'AI error: HTTP ${res.statusCode}';
+      }
+      final decoded = jsonDecode(body);
+      if (decoded is Map<String, dynamic>) {
+        final answer = decoded['answer'] ?? decoded['result'] ?? decoded['text'];
+        if (answer is String && answer.trim().isNotEmpty) {
+          return answer;
+        }
+      }
+      if (decoded is String && decoded.trim().isNotEmpty) {
+        return decoded;
+      }
+      return body.trim().isEmpty ? 'AI returned an empty response.' : body;
+    } catch (e) {
+      return 'AI request failed: $e';
+    }
+  }
 
   void _ensureGroupFromNetwork(
       String groupId, List<String> members, String originName) {

@@ -34,11 +34,14 @@ class P2PLogEntry {
 
 abstract class P2PService extends ChangeNotifier {
   String get myName;
+  String? get myUid;
   String get myIp;
+  bool get hasLocalAiHost;
   bool get isOnline;
   bool get isInitialized;
 
   Map<String, Peer> get peers;
+  Set<String> get aiPeerIds;
   Map<String, ChatGroup> get groups;
   List<ChatMessage> get messages;
   List<P2PLogEntry> get logs;
@@ -46,6 +49,7 @@ abstract class P2PService extends ChangeNotifier {
 
   Future<void> init({String password});
   Future<void> sendMessage(String targetUid, String text);
+  Future<void> sendAiMessage(String targetUid, String text);
   Future<void> broadcastMessage(String text);
   Future<void> sendFile(String targetUid, String filename, Uint8List data);
   Future<void> sendGroupMessage(List<String> memberUids, String text);
@@ -75,13 +79,19 @@ class P2PServiceStub extends P2PService {
   @override
   String get myName => _myName;
   @override
+  String? get myUid => null;
+  @override
   String get myIp => _myIp;
+  @override
+  bool get hasLocalAiHost => false;
   @override
   bool get isOnline => _isOnline;
   @override
   bool get isInitialized => _isInitialized;
   @override
   Map<String, Peer> get peers => Map.unmodifiable(_peers);
+  @override
+  Set<String> get aiPeerIds => const <String>{};
   @override
   Map<String, ChatGroup> get groups => Map.unmodifiable(_groups);
   @override
@@ -124,6 +134,9 @@ class P2PServiceStub extends P2PService {
 
   @override
   Future<void> sendMessage(String targetUid, String text) async {}
+
+  @override
+  Future<void> sendAiMessage(String targetUid, String text) async {}
 
   @override
   Future<void> broadcastMessage(String text) async {

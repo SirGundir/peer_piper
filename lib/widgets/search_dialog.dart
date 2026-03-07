@@ -1,12 +1,13 @@
-import 'package:flutter/material.dart';
+﻿import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 
 import '../models/message.dart';
+import '../models/peer.dart';
 import '../p2p/p2p_service.dart';
 import '../theme/app_colors.dart';
 
 class SearchTarget {
-  final String kind; // peer | group
+  final String kind; // peer | group | ai
   final String id;
   const SearchTarget({required this.kind, required this.id});
 }
@@ -68,6 +69,15 @@ class _SearchDialogState extends State<SearchDialog> {
       return g.name.toLowerCase().contains(q) || g.id.toLowerCase().contains(q);
     }).toList();
 
+    final aiHits = service.aiPeerIds
+        .map((uid) => service.peers[uid])
+        .whereType<Peer>()
+        .where((p) => p.name.toLowerCase().contains(q) || p.uid.toLowerCase().contains(q))
+        .toList();
+    final localAiVisible = service.hasLocalAiHost &&
+        (service.myUid != null) &&
+        ('local ai'.contains(q) || 'ai'.contains(q) || service.myName.toLowerCase().contains(q));
+
     final msgHits = service.messages.where((m) {
       return !m.isSystem &&
           (m.text.toLowerCase().contains(q) || m.sender.toLowerCase().contains(q));
@@ -79,19 +89,41 @@ class _SearchDialogState extends State<SearchDialog> {
       out.add(_SearchHit(
         target: SearchTarget(kind: 'peer', id: p.uid),
         title: p.name,
-        subtitle: 'Peer • $ip',
+        subtitle: 'Peer - $ip',
       ));
     }
     for (final g in groupHits) {
       out.add(_SearchHit(
         target: SearchTarget(kind: 'group', id: g.id),
         title: g.name,
-        subtitle: 'Group • ${g.memberUids.length} members',
+        subtitle: 'Group - ${g.memberUids.length} members',
+      ));
+    }
+    for (final p in aiHits) {
+      out.add(_SearchHit(
+        target: SearchTarget(kind: 'ai', id: p.uid),
+        title: '${p.name} AI',
+        subtitle: 'AI chat - ${p.isOnline ? 'online' : 'offline'}',
+      ));
+    }
+    if (localAiVisible) {
+      out.add(_SearchHit(
+        target: SearchTarget(kind: 'ai', id: service.myUid!),
+        title: 'Local AI',
+        subtitle: 'AI chat - this device',
       ));
     }
     for (final m in msgHits) {
       final t = m.text.replaceAll('\n', ' ');
       final preview = t.length > 80 ? '${t.substring(0, 80)}...' : t;
+      if (m.peerId.startsWith('ai:')) {
+        out.add(_SearchHit(
+          target: SearchTarget(kind: 'ai', id: m.peerId.substring(3)),
+          title: m.sender,
+          subtitle: 'AI message - $preview',
+        ));
+        continue;
+      }
       out.add(_SearchHit(
         target: m.peerId.isEmpty
             ? null
@@ -100,7 +132,7 @@ class _SearchDialogState extends State<SearchDialog> {
                 id: m.peerId.startsWith('group:') ? m.peerId.substring(6) : m.peerId,
               ),
         title: m.sender,
-        subtitle: 'Message • $preview',
+        subtitle: 'Message - $preview',
       ));
     }
 

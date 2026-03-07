@@ -107,10 +107,10 @@ class PacketBuilder {
 
   // ── E2EE LLM ─────────────────────────────────────────────────────────────
   Future<Map<String, dynamic>> e2eeLlm(
-      String peerXPubHex, String text) async {
+      String peerXPubHex, Map<String, dynamic> body) async {
     final key = await CryptoUtils.derivePairwiseKey(
         _myXKp, peerXPubHex, utf8.encode('llm-text-v1'));
-    final payload = utf8.encode(jsonEncode({'text': text, 'route': 'llm'}));
+    final payload = utf8.encode(jsonEncode(body));
     final (nonce, ct) =
         await CryptoUtils.aesEncrypt(key, payload, utf8.encode('llm'));
     return build(kE2eeLlm, {
