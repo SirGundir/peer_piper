@@ -1,121 +1,173 @@
+// lib/widgets/chat_area.dart
+//
+// Main message area. Shows:
+//  • System messages (isSystem = true) — always visible
+//  • Messages from/to the selected peer
+//  • Broadcasts
+// Auto-scrolls to bottom on new messages.
+
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
-import '../theme/app_colors.dart';
-import '../models/peer.dart';
-import '../models/message.dart';
-import '../p2p/p2p_service.dart';
+import 'dart:io';
 
-/// Mirrors Python build_chat_area() + add_message().
-/// Shows chat title, selected user, scrollable message list.
+import '../models/group.dart';
+import '../models/message.dart';
+import '../models/peer.dart';
+import '../p2p/p2p_service.dart';
+import '../theme/app_colors.dart';
+
 class ChatArea extends StatefulWidget {
   final AppColors colors;
   final Peer? selectedPeer;
+  final ChatGroup? selectedGroup;
 
-  const ChatArea({super.key, required this.colors, required this.selectedPeer});
+  const ChatArea({
+    super.key,
+    required this.colors,
+    required this.selectedPeer,
+    required this.selectedGroup,
+  });
 
   @override
   State<ChatArea> createState() => _ChatAreaState();
 }
 
 class _ChatAreaState extends State<ChatArea> {
-  final ScrollController _scroll = ScrollController();
-  int _lastMessageCount = 0;
+  final _scrollCtrl = ScrollController();
+  int _lastCount = 0;
 
   @override
   void dispose() {
-    _scroll.dispose();
+    _scrollCtrl.dispose();
     super.dispose();
   }
 
-  void _scrollToBottom() {
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (_scroll.hasClients) {
-        _scroll.animateTo(
-          _scroll.position.maxScrollExtent,
-          duration: const Duration(milliseconds: 220),
-          curve: Curves.easeOut,
-        );
-      }
-    });
+  // Auto-scroll when new messages arrive
+  void _maybeScroll(int count) {
+    if (count != _lastCount) {
+      _lastCount = count;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (_scrollCtrl.hasClients) {
+          _scrollCtrl.animateTo(
+            _scrollCtrl.position.maxScrollExtent,
+            duration: const Duration(milliseconds: 200),
+            curve: Curves.easeOut,
+          );
+        }
+      });
+    }
+  }
+
+  // Filter messages relevant to the current view.
+  // Uses peerId for accurate per-peer filtering — not sender name (which is
+  // ambiguous if two peers share a name, and was the cause of "messages going
+  // to general chat" on the receiving side).
+  List<ChatMessage> _filter(
+      List<ChatMessage> all, Peer? peer, ChatGroup? group) {
+    if (peer == null && group == null) {
+      // No peer selected — show nothing in chat area
+      return const <ChatMessage>[];
+    }
+    final groupKey = group == null ? '' : 'group:${group.id}';
+    return all.where((m) {
+      if (m.isSystem) return false;
+      if (m.isBroadcast) return true;
+      if (group != null) return m.peerId == groupKey;
+      // Messages with an explicit peerId that matches
+      if (peer != null && m.peerId == peer.uid) return true;
+      // Outgoing messages without peerId — shown in every peer's chat
+      // (they were added by chat_screen._handleSend before we could tag them)
+      if (m.isOwn && m.peerId.isEmpty) return true;
+      return false;
+    }).toList();
   }
 
   @override
   Widget build(BuildContext context) {
-    final service = context.watch<P2PService>();
-    final msgs = service.messages;
+    final svc = context.watch<P2PService>();
+    final messages = _filter(svc.messages, widget.selectedPeer, widget.selectedGroup);
+    final c = widget.colors;
 
-    // Auto-scroll on new messages (mirrors chat_display.see('end'))
-    if (msgs.length != _lastMessageCount) {
-      _lastMessageCount = msgs.length;
-      _scrollToBottom();
+    _maybeScroll(messages.length);
+
+    if (widget.selectedPeer == null && widget.selectedGroup == null) {
+      return _EmptyState(colors: c);
     }
 
     return Container(
-      color: widget.colors.bgMain,
+      color: c.bgMain,
       child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          // ── Chat header ─────────────────────────────────────────────────────
-          Padding(
-            padding:
-                const EdgeInsets.symmetric(horizontal: 20, vertical: 10),
+          // ── Peer header strip ──────────────────────────────────────────
+          Container(
+            height: 44,
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            decoration: BoxDecoration(
+              color: c.bgSidebar,
+              border: Border(bottom: BorderSide(color: c.borderSoft)),
+            ),
             child: Row(
               children: [
-                Text(
-                  '💬 CHAT',
-                  style: TextStyle(
-                    color: widget.colors.accent,
-                    fontFamily: 'monospace',
-                    fontWeight: FontWeight.bold,
-                    fontSize: 15,
+                Container(
+                  width: 8,
+                  height: 8,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    color: widget.selectedGroup != null
+                        ? c.accent
+                        : widget.selectedPeer!.isOnline
+                        ? c.accent2
+                        : c.textSecondary.withOpacity(0.4),
                   ),
                 ),
-                if (widget.selectedPeer != null) ...[
-                  const SizedBox(width: 10),
-                  Text(
-                    '→ ${widget.selectedPeer!.name}',
-                    style: TextStyle(
-                      color: widget.colors.accent2,
-                      fontFamily: 'monospace',
-                      fontSize: 13,
-                    ),
+                const SizedBox(width: 8),
+                Text(
+                  widget.selectedGroup?.name ?? widget.selectedPeer!.name,
+                  style: TextStyle(
+                    color: c.textPrimary,
+                    fontFamily: 'monospace',
+                    fontWeight: FontWeight.bold,
+                    fontSize: 13,
                   ),
-                ],
+                ),
+                const SizedBox(width: 8),
+                Text(
+                  widget.selectedGroup != null
+                      ? '${widget.selectedGroup!.memberUids.length} members'
+                      : (widget.selectedPeer!.isOnline
+                          ? (widget.selectedPeer!.ip ?? 'online')
+                          : 'offline'),
+                  style: TextStyle(
+                    color: c.textSecondary,
+                    fontFamily: 'monospace',
+                    fontSize: 11,
+                  ),
+                ),
               ],
             ),
           ),
 
-          // ── Message list ────────────────────────────────────────────────────
+          // ── Message list ───────────────────────────────────────────────
           Expanded(
-            child: Container(
-              margin: const EdgeInsets.fromLTRB(20, 0, 20, 12),
-              decoration: BoxDecoration(
-                color: widget.colors.bgCard,
-                borderRadius: BorderRadius.circular(12),
-                border: Border.all(color: widget.colors.borderSoft),
-              ),
-              child: msgs.isEmpty
-                  ? Center(
-                      child: Text(
-                        'No messages yet.\nSelect a node and start chatting.',
-                        textAlign: TextAlign.center,
-                        style: TextStyle(
-                          color: widget.colors.textSecondary,
-                          fontFamily: 'monospace',
-                          fontSize: 12,
-                        ),
-                      ),
-                    )
-                  : ListView.builder(
-                      controller: _scroll,
-                      padding: const EdgeInsets.all(12),
-                      itemCount: msgs.length,
-                      itemBuilder: (ctx, i) => _MessageRow(
-                        message: msgs[i],
-                        colors: widget.colors,
+            child: messages.isEmpty
+                ? Center(
+                    child: Text(
+                      'No messages yet',
+                      style: TextStyle(
+                        color: c.textSecondary,
+                        fontFamily: 'monospace',
+                        fontSize: 12,
                       ),
                     ),
-            ),
+                  )
+                : ListView.builder(
+                    controller: _scrollCtrl,
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 16, vertical: 12),
+                    itemCount: messages.length,
+                    itemBuilder: (_, i) =>
+                        _MessageBubble(msg: messages[i], colors: c),
+                  ),
           ),
         ],
       ),
@@ -123,122 +175,215 @@ class _ChatAreaState extends State<ChatArea> {
   }
 }
 
-// ─── Single message row ───────────────────────────────────────────────────────
-class _MessageRow extends StatelessWidget {
-  final ChatMessage message;
+// ── Empty state ───────────────────────────────────────────────────────────────
+class _EmptyState extends StatelessWidget {
   final AppColors colors;
-
-  const _MessageRow({required this.message, required this.colors});
+  const _EmptyState({required this.colors});
 
   @override
   Widget build(BuildContext context) {
-    // System / temp messages (show_temp_message equivalent)
-    if (message.isSystem) {
+    return Container(
+      color: colors.bgMain,
+      child: Center(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(Icons.chat_bubble_outline,
+                size: 48, color: colors.textSecondary.withOpacity(0.3)),
+            const SizedBox(height: 12),
+            Text(
+              'Select a peer to start chatting',
+              style: TextStyle(
+                color: colors.textSecondary,
+                fontFamily: 'monospace',
+                fontSize: 13,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+// ── Single message bubble ─────────────────────────────────────────────────────
+class _MessageBubble extends StatelessWidget {
+  final ChatMessage msg;
+  final AppColors colors;
+
+  const _MessageBubble({required this.msg, required this.colors});
+
+  @override
+  Widget build(BuildContext context) {
+    final c = colors;
+
+    // System / log message
+    if (msg.isSystem) {
       return Padding(
         padding: const EdgeInsets.symmetric(vertical: 2),
         child: Text(
-          '  ${message.text}',
+          msg.text,
           style: TextStyle(
-            color: colors.textSecondary,
+            color: c.textSecondary.withOpacity(0.65),
             fontFamily: 'monospace',
-            fontSize: 11,
+            fontSize: 10,
             fontStyle: FontStyle.italic,
           ),
         ),
       );
     }
 
-    final isOwn = message.isOwn;
+    final isOwn = msg.isOwn;
+    final isBroadcast = msg.isBroadcast;
+    final savedPath = _extractSavedPath(msg.text);
 
     return Padding(
-      padding: const EdgeInsets.symmetric(vertical: 3),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        mainAxisAlignment:
-            isOwn ? MainAxisAlignment.end : MainAxisAlignment.start,
+      padding: const EdgeInsets.symmetric(vertical: 4),
+      child: Column(
+        crossAxisAlignment:
+            isOwn ? CrossAxisAlignment.end : CrossAxisAlignment.start,
         children: [
-          // Avatar (other side only)
-          if (!isOwn) ...[
-            CircleAvatar(
-              radius: 13,
-              backgroundColor: colors.accent.withOpacity(0.15),
-              child: Text(
-                message.sender.isNotEmpty
-                    ? message.sender[0].toUpperCase()
-                    : '?',
-                style: TextStyle(
-                    color: colors.accent,
-                    fontSize: 10,
-                    fontWeight: FontWeight.bold),
-              ),
-            ),
-            const SizedBox(width: 8),
-          ],
-
-          // Bubble
-          Flexible(
-            child: Container(
-              padding:
-                  const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-              decoration: BoxDecoration(
-                color: isOwn
-                    ? colors.accent.withOpacity(0.14)
-                    : colors.bgSidebar,
-                borderRadius: BorderRadius.circular(10),
-                border: Border.all(
-                  color: isOwn
-                      ? colors.accent.withOpacity(0.3)
-                      : colors.borderSoft,
-                ),
-              ),
-              child: Column(
-                crossAxisAlignment: isOwn
-                    ? CrossAxisAlignment.end
-                    : CrossAxisAlignment.start,
-                children: [
-                  // [HH:MM] SENDER — matches Python's tag format
-                  RichText(
-                    text: TextSpan(
-                      children: [
-                        TextSpan(
-                          text: '[${message.formattedTime}] ',
-                          style: TextStyle(
-                            color: colors.textSecondary,
-                            fontFamily: 'monospace',
-                            fontSize: 10,
-                          ),
-                        ),
-                        TextSpan(
-                          text: message.sender,
-                          style: TextStyle(
-                            color: isOwn
-                                ? colors.accent
-                                : colors.textPrimary,
-                            fontFamily: 'monospace',
-                            fontWeight: FontWeight.bold,
-                            fontSize: 11,
-                          ),
-                        ),
-                      ],
+          // Sender name + time
+          Padding(
+            padding: const EdgeInsets.only(bottom: 3, left: 4, right: 4),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (!isOwn) ...[
+                  Text(
+                    msg.sender,
+                    style: TextStyle(
+                      color: c.accent,
+                      fontFamily: 'monospace',
+                      fontWeight: FontWeight.bold,
+                      fontSize: 10,
                     ),
                   ),
-                  const SizedBox(height: 4),
-                  Text(
-                    message.text,
-                    style: TextStyle(
-                      color: colors.textPrimary,
-                      fontFamily: 'monospace',
-                      fontSize: 13,
+                  const SizedBox(width: 6),
+                ],
+                if (isBroadcast)
+                  Padding(
+                    padding: const EdgeInsets.only(right: 6),
+                    child: Icon(Icons.campaign,
+                        size: 12, color: c.textSecondary),
+                  ),
+                Text(
+                  msg.formattedTime,
+                  style: TextStyle(
+                    color: c.textSecondary,
+                    fontFamily: 'monospace',
+                    fontSize: 10,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          // Bubble
+          Container(
+            constraints: BoxConstraints(
+              maxWidth: MediaQuery.of(context).size.width * 0.60,
+            ),
+            padding:
+                const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+            decoration: BoxDecoration(
+              color: isOwn
+                  ? c.accent.withOpacity(0.18)
+                  : isBroadcast
+                      ? c.accent2.withOpacity(0.12)
+                      : c.bgCard,
+              borderRadius: BorderRadius.only(
+                topLeft: const Radius.circular(12),
+                topRight: const Radius.circular(12),
+                bottomLeft: Radius.circular(isOwn ? 12 : 2),
+                bottomRight: Radius.circular(isOwn ? 2 : 12),
+              ),
+              border: Border.all(
+                color: isOwn
+                    ? c.accent.withOpacity(0.25)
+                    : c.borderSoft,
+              ),
+            ),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                SelectableText(
+                  msg.text,
+                  style: TextStyle(
+                    color: c.textPrimary,
+                    fontFamily: 'monospace',
+                    fontSize: 13,
+                  ),
+                ),
+                if (savedPath.isNotEmpty) ...[
+                  const SizedBox(height: 6),
+                  Material(
+                    color: Colors.transparent,
+                    child: InkWell(
+                      borderRadius: BorderRadius.circular(8),
+                      onTap: () => _openSavedFile(context, savedPath),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 10, vertical: 6),
+                        decoration: BoxDecoration(
+                          color: c.accent2.withOpacity(0.12),
+                          borderRadius: BorderRadius.circular(8),
+                          border:
+                              Border.all(color: c.accent2.withOpacity(0.35)),
+                        ),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(Icons.folder_open,
+                                size: 14, color: c.accent2),
+                            const SizedBox(width: 6),
+                            Text(
+                              'Open file',
+                              style: TextStyle(
+                                color: c.accent2,
+                                fontFamily: 'monospace',
+                                fontSize: 12,
+                                fontWeight: FontWeight.w700,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
                     ),
                   ),
                 ],
-              ),
+              ],
             ),
           ),
-
-          if (isOwn) const SizedBox(width: 8),
         ],
       ),
     );
+  }
+
+  static String _extractSavedPath(String text) {
+    const marker = '\nSaved: ';
+    final idx = text.indexOf(marker);
+    if (idx < 0) return '';
+    return text.substring(idx + marker.length).trim();
+  }
+
+  Future<void> _openSavedFile(BuildContext context, String path) async {
+    try {
+      if (!File(path).existsSync()) {
+        throw Exception('File not found');
+      }
+      if (Platform.isWindows) {
+        await Process.run('cmd', ['/c', 'start', '', path], runInShell: true);
+      } else if (Platform.isMacOS) {
+        await Process.run('open', [path]);
+      } else if (Platform.isLinux) {
+        await Process.run('xdg-open', [path]);
+      }
+    } catch (e) {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Open file error: $e')),
+        );
+      }
+    }
   }
 }

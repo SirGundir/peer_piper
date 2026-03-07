@@ -1,3 +1,5 @@
+// lib/models/message.dart
+
 /// A single chat message — mirrors Python's add_message() parameters.
 class ChatMessage {
   final String sender;
@@ -13,6 +15,10 @@ class ChatMessage {
   /// True for system/temp notifications (equivalent to show_temp_message).
   final bool isSystem;
 
+  /// UID of the peer this message belongs to.
+  /// Incoming: sender uid. Outgoing: target uid. Empty for broadcast/system.
+  final String peerId;
+
   const ChatMessage({
     required this.sender,
     required this.text,
@@ -20,6 +26,7 @@ class ChatMessage {
     this.isOwn = false,
     this.isBroadcast = false,
     this.isSystem = false,
+    this.peerId = '',
   });
 
   /// HH:MM — matches Python's datetime.now().strftime('%H:%M').

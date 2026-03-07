@@ -26,6 +26,18 @@
 	<string>$(PRODUCT_COPYRIGHT)</string>
 	<key>NSMainNibFile</key>
 	<string>MainMenu</string>
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>P2P NODE uses local network to discover and connect to nearby nodes.</string>
+	<key>NSCameraUsageDescription</key>
+	<string>P2P NODE uses camera for video calls.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>P2P NODE uses microphone for voice and video calls.</string>
+	<key>NSScreenCaptureDescription</key>
+	<string>P2P NODE uses screen capture for screen sharing during calls.</string>
+	<key>NSBonjourServices</key>
+	<array>
+		<string>_p2pchat._tcp</string>
+	</array>
 	<key>NSPrincipalClass</key>
 	<string>NSApplication</string>
 </dict>
